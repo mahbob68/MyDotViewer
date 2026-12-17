@@ -1,0 +1,40 @@
+name: MyDot Auto Video Viewer
+
+on:
+  schedule:
+    - cron: "*/30 * * * *"
+  workflow_dispatch:
+    inputs:
+      url:
+        description: "لینک پست (اختیاری - خالی بماند از config.json می‌خواند)"
+        required: false
+        default: ""
+      cycles:
+        description: "تعداد دفعات اجرا در این نوبت (اختیاری)"
+        required: false
+        default: ""
+
+jobs:
+  run-viewer:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install Python dependencies
+        run: pip install -r requirements.txt
+
+      - name: Install Playwright Chromium
+        run: playwright install chromium --with-deps
+
+      - name: Run Video Viewer
+        env:
+          PROXIES: ${{ secrets.PROXIES }}
+          OVERRIDE_URL: ${{ github.event.inputs.url }}
+          OVERRIDE_CYCLES: ${{ github.event.inputs.cycles }}
+        run: python viewer.py
