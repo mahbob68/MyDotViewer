@@ -158,9 +158,15 @@ def run_single_view(browser, url: str, watch_sec: int, timeout_ms: int, proxy: d
         log(f"[OPEN] باز کردن لینک با پراکسی {proxy_label} ...")
         page.goto(url, wait_until="domcontentloaded", timeout=timeout_ms)
 
-        # صبر کوتاه برای لود شدن پلیر ویدیو
+        # صبر برای تمام شدن لودینگ اولیه React (#app-boot)
         try:
-            page.wait_for_selector("video", timeout=10000)
+            page.wait_for_selector("#app-boot", state="detached", timeout=15000)
+        except PlaywrightTimeout:
+            pass
+
+        # صبر برای لود شدن پلیر ویدیو
+        try:
+            page.wait_for_selector("video", timeout=15000)
         except PlaywrightTimeout:
             log("[WARN] تگ video سریع پیدا نشد؛ تلاش برای ادامه...")
 
@@ -169,7 +175,8 @@ def run_single_view(browser, url: str, watch_sec: int, timeout_ms: int, proxy: d
         log(f"[PLAY] وضعیت پخش: {'در حال پخش' if is_playing else 'کلیک انجام شد'} | انتظار به مدت {watch_sec} ثانیه...")
 
         time.sleep(watch_sec)
-        log("[OK] تماشای کامل ۲۵ ثانیه تمام شد.")
+        cur_time = page.evaluate("() => { const v = document.querySelector('video'); return v ? Math.round(v.currentTime) : -1; }")
+        log(f"[OK] تماشا تمام شد | زمان ثبت‌شده ویدیو: {cur_time} ثانیه")
         return True
     except Exception as e:
         log(f"[ERR] خطا در این نوبت (احتمالاً پراکسی کند یا قطع است): {str(e)[:140]}")
