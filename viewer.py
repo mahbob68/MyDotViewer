@@ -1,3 +1,4 @@
+import concurrent.futures
 import datetime
 import json
 import os
@@ -18,7 +19,6 @@ USER_AGENTS = [
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
     "Mozilla/5.0 (Linux; Android 13; SM-A135F) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Mobile Safari/537.36",
     "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
-    "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
 ]
 
 
@@ -40,14 +40,16 @@ def parse_proxy(raw: str) -> dict | None:
     if "://" not in s:
         parts = s.split(":")
         if len(parts) == 4:
-            # host:port:user:pass
             s = f"http://{parts[2]}:{parts[3]}@{parts[0]}:{parts[1]}"
         else:
             s = f"http://{s}"
     parsed = urlparse(s)
     if not parsed.hostname or not parsed.port:
         return None
-    proxy_cfg = {"server": f"{parsed.scheme}://{parsed.hostname}:{parsed.port}"}
+    proxy_cfg = {
+        "server": f"{parsed.scheme}://{parsed.hostname}:{parsed.port}",
+        "raw_url": s,
+    }
     if parsed.username:
         proxy_cfg["username"] = parsed.username
     if parsed.password:
@@ -55,61 +57,94 @@ def parse_proxy(raw: str) -> dict | None:
     return proxy_cfg
 
 
-def fetch_free_proxies(limit: int = 40) -> list[dict]:
+def test_single_proxy(proxy_cfg: dict) -> dict | None:
+    url = proxy_cfg["raw_url"]
+    try:
+        r = requests.get(
+            "https://mydot.one/favicon/favicon.ico",
+            proxies={"http": url, "https": url},
+            timeout=5,
+            headers={"User-Agent": USER_AGENTS[0]},
+        )
+        if r.status_code == 200:
+            return proxy_cfg
+    except Exception:
+        pass
+    return None
+
+
+def filter_working_proxies(candidates: list[dict], needed: int = 25) -> list[dict]:
+    log(f"[CHECK] در حال تست سریع {len(candidates)} پراکسی روی mydot.one ...")
+    working = []
+    with concurrent.futures.ThreadPoolExecutor(max_workers=30) as ex:
+        futures = [ex.submit(test_single_proxy, p) for p in candidates]
+        for fut in concurrent.futures.as_completed(futures):
+            res = fut.result()
+            if res:
+                working.append(res)
+                if len(working) >= needed:
+                    break
+    log(f"[CHECK] تعداد پراکسی سالم و سریع پیدا شده: {len(working)}")
+    return working
+
+
+def fetch_free_proxies(limit: int = 250) -> list[dict]:
     log("[PROXY] در حال دریافت لیست پراکسی رایگان...")
     urls = [
-        "https://api.proxyscrape.com/v2/?request=displayproxies&protocol=http&timeout=5000&country=all&ssl=all&anonymity=all",
+        "https://api.proxyscrape.com/v2/?request=displayproxies&protocol=http&timeout=4000&country=all&ssl=yes&anonymity=all",
         "https://raw.githubusercontent.com/TheSpeedX/PROXY-List/master/http.txt",
+        "https://raw.githubusercontent.com/monosans/proxy-list/main/proxies/http.txt",
     ]
     found = []
+    seen = set()
     for u in urls:
         try:
             r = requests.get(u, timeout=15)
             if r.status_code == 200:
                 for line in r.text.splitlines():
                     p = parse_proxy(line)
-                    if p:
+                    if p and p["raw_url"] not in seen:
+                        seen.add(p["raw_url"])
                         found.append(p)
         except Exception as e:
             log(f"[WARN] خطا در دریافت پراکسی از {u}: {e}")
     random.shuffle(found)
-    log(f"[PROXY] تعداد {len(found[:limit])} پراکسی آماده شد.")
     return found[:limit]
 
 
 def load_proxies(cfg: dict) -> list[dict]:
-    proxies = []
+    custom = []
     env_proxies = os.environ.get("PROXIES", "").strip()
     if env_proxies:
         for line in env_proxies.splitlines():
             p = parse_proxy(line)
             if p:
-                proxies.append(p)
+                custom.append(p)
 
     if PROXIES_FILE.exists():
         for line in PROXIES_FILE.read_text(encoding="utf-8").splitlines():
             p = parse_proxy(line)
             if p:
-                proxies.append(p)
+                custom.append(p)
 
-    if not proxies and cfg.get("auto_fetch_free_proxies", True):
-        proxies = fetch_free_proxies()
+    if custom:
+        random.shuffle(custom)
+        return custom
 
-    random.shuffle(proxies)
-    return proxies
+    if cfg.get("auto_fetch_free_proxies", True):
+        candidates = fetch_free_proxies(limit=250)
+        return filter_working_proxies(candidates, needed=25)
+
+    return []
 
 
 def trigger_video_play(page) -> bool:
-    # ۱. تلاش برای کلیک روی دکمه‌های رایج Play
-    play_selectors = [
+    for sel in [
         "button[aria-label*='play' i]",
         "button[title*='play' i]",
-        "[class*='play-button' i]",
-        "[class*='playBtn' i]",
-        "[class*='play_btn' i]",
+        "[class*='play' i]",
         "video",
-    ]
-    for sel in play_selectors:
+    ]:
         try:
             loc = page.locator(sel).first
             if loc.count() > 0 and loc.is_visible(timeout=2000):
@@ -118,9 +153,8 @@ def trigger_video_play(page) -> bool:
         except Exception:
             pass
 
-    # ۲. اطمینان از پخش ویدیو از طریق جاوااسکریپت
     try:
-        played = page.evaluate("""
+        return bool(page.evaluate("""
             async () => {
                 const v = document.querySelector('video');
                 if (!v) return false;
@@ -133,8 +167,7 @@ def trigger_video_play(page) -> bool:
                     return !v.paused;
                 }
             }
-        """)
-        return bool(played)
+        """))
     except Exception:
         return False
 
@@ -146,7 +179,8 @@ def run_single_view(browser, url: str, watch_sec: int, timeout_ms: int, proxy: d
         "ignore_https_errors": True,
     }
     if proxy:
-        ctx_args["proxy"] = proxy
+        p_clean = {k: v for k, v in proxy.items() if k != "raw_url"}
+        ctx_args["proxy"] = p_clean
 
     context = None
     try:
@@ -158,28 +192,32 @@ def run_single_view(browser, url: str, watch_sec: int, timeout_ms: int, proxy: d
         log(f"[OPEN] باز کردن لینک با پراکسی {proxy_label} ...")
         page.goto(url, wait_until="domcontentloaded", timeout=timeout_ms)
 
-        # صبر برای تمام شدن لودینگ اولیه React (#app-boot)
         try:
-            page.wait_for_selector("#app-boot", state="detached", timeout=15000)
+            page.wait_for_selector("#app-boot", state="detached", timeout=20000)
         except PlaywrightTimeout:
             pass
 
-        # صبر برای لود شدن پلیر ویدیو
         try:
-            page.wait_for_selector("video", timeout=15000)
+            page.wait_for_selector("video", timeout=20000)
         except PlaywrightTimeout:
-            log("[WARN] تگ video سریع پیدا نشد؛ تلاش برای ادامه...")
+            log("[FAIL] تگ video لود نشد (پراکسی کند است)؛ رد شد.")
+            return False
 
         time.sleep(1.5)
         is_playing = trigger_video_play(page)
-        log(f"[PLAY] وضعیت پخش: {'در حال پخش' if is_playing else 'کلیک انجام شد'} | انتظار به مدت {watch_sec} ثانیه...")
+        log(f"[PLAY] وضعیت پخش: {'در حال پخش' if is_playing else 'کلیک انجام شد'} | انتظار {watch_sec} ثانیه...")
 
         time.sleep(watch_sec)
         cur_time = page.evaluate("() => { const v = document.querySelector('video'); return v ? Math.round(v.currentTime) : -1; }")
-        log(f"[OK] تماشا تمام شد | زمان ثبت‌شده ویدیو: {cur_time} ثانیه")
-        return True
+        log(f"[CHECK] زمان ثبت‌شده ویدیو: {cur_time} ثانیه")
+
+        if cur_time > 0:
+            log("[OK] پخش واقعی ویدیو تأیید شد.")
+            return True
+        log("[FAIL] ویدیو جلو نرفت (0 ثانیه)؛ به عنوان بازدید موفق ثبت نشد.")
+        return False
     except Exception as e:
-        log(f"[ERR] خطا در این نوبت (احتمالاً پراکسی کند یا قطع است): {str(e)[:140]}")
+        log(f"[ERR] خطا در این نوبت: {str(e)[:140]}")
         return False
     finally:
         if context:
@@ -204,12 +242,12 @@ def main() -> None:
 
     proxies = load_proxies(cfg)
     if not proxies and not fallback_direct:
-        log("[ERR] هیچ پراکسی در دسترس نیست. لطفاً در proxies.txt یا Secret به نام PROXIES اضافه کنید.")
+        log("[ERR] هیچ پراکسی سالمی پیدا نشد. پراکسی اختصاصی در proxies.txt یا Secret به نام PROXIES اضافه کنید.")
         sys.exit(1)
 
     completed = 0
     proxy_idx = 0
-    max_attempts = max(cycles * 4, 30) if cycles > 0 else 10**9
+    max_attempts = max(cycles * 2, len(proxies)) if cycles > 0 else 10**9
     attempts = 0
 
     with sync_playwright() as p:
@@ -226,14 +264,14 @@ def main() -> None:
                 ok = run_single_view(browser, url, watch_sec, timeout_ms, proxy)
                 if ok:
                     completed += 1
-                    log(f"[PROGRESS] تعداد بازدید موفق تا اینجا: {completed}/{cycles if cycles > 0 else '∞'}")
+                    log(f"[PROGRESS] تعداد بازدید واقعی موفق: {completed}/{cycles if cycles > 0 else '∞'}")
                     if cycles == 0 or completed < cycles:
-                        log(f"[WAIT] مکث {gap_sec} ثانیه‌ای قبل از باز کردن مجدد...")
+                        log(f"[WAIT] مکث {gap_sec} ثانیه‌ای...")
                         time.sleep(gap_sec)
         finally:
             browser.close()
 
-    log(f"[DONE] پایان اجرا | مجموع نوبت‌های موفق: {completed}")
+    log(f"[DONE] پایان اجرا | مجموع پخش‌های واقعی موفق: {completed}")
 
 
 if __name__ == "__main__":
