@@ -1,9 +1,9 @@
 {
-  "url": "https://mydot.one/post/Aroos/status/cc1ef13d-f395-44c9-9252-e0c3c196c087",
-  "watch_seconds": 25,
+  "url": "https://mydot.one/profile/Aroos",
+  "stay_seconds": 3,
   "gap_seconds": 5,
-  "cycles_per_run": 15,
-  "page_timeout_ms": 30000,
-  "auto_fetch_free_proxies": true,
-  "fallback_direct_if_no_proxy": false
+  "cycles_per_run": 25,
+  "page_timeout_ms": 20000,
+  "pool_target": 50,
+  "fetch_limit": 500
 }
