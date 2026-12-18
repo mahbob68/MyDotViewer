@@ -27,18 +27,21 @@ USER_AGENTS = [
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
     "Mozilla/5.0 (Linux; Android 13; SM-A135F) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Mobile Safari/537.36",
     "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
-    "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
 ]
 
 FREE_V2RAY_SOURCES = [
     "https://raw.githubusercontent.com/barry-far/V2ray-Configs/main/Sub1.txt",
     "https://raw.githubusercontent.com/barry-far/V2ray-Configs/main/Sub2.txt",
-    "https://raw.githubusercontent.com/barry-far/V2ray-Configs/main/Sub3.txt",
     "https://raw.githubusercontent.com/mahdibland/V2RayAggregator/master/sub/sub_merge.txt",
     "https://raw.githubusercontent.com/Epodonios/v2ray-configs/main/Splitted-By-Protocol/vless.txt",
     "https://raw.githubusercontent.com/Epodonios/v2ray-configs/main/Splitted-By-Protocol/vmess.txt",
     "https://raw.githubusercontent.com/Epodonios/v2ray-configs/main/Splitted-By-Protocol/trojan.txt",
-    "https://raw.githubusercontent.com/Epodonios/v2ray-configs/main/Splitted-By-Protocol/ss.txt",
+]
+
+FREE_PROXY_SOURCES = [
+    "https://api.proxyscrape.com/v2/?request=displayproxies&protocol=http&timeout=4000&country=all&ssl=all&anonymity=all",
+    "https://raw.githubusercontent.com/TheSpeedX/PROXY-List/master/http.txt",
+    "https://raw.githubusercontent.com/monosans/proxy-list/main/proxies/http.txt",
 ]
 
 
@@ -82,42 +85,37 @@ def ensure_xray_binary() -> str | None:
     elif "aarch64" in arch or "arm64" in arch:
         asset_name = "Xray-linux-arm64-v8a.zip"
     else:
-        log(f"[ERR] معماری پشتیبانی نمی‌شود: {arch}")
+        log(f"[WARN] معماری پشتیبانی نمی‌شود: {arch}")
         return None
 
-    api_url = "https://api.github.com/repos/XTLS/Xray-core/releases/latest"
-    log("[XRAY] در حال دریافت آخرین نسخه Xray-core...")
-    try:
-        r = requests.get(api_url, timeout=20)
-        r.raise_for_status()
-        dl_url = None
-        for a in r.json().get("assets", []):
-            if a.get("name") == asset_name:
-                dl_url = a.get("browser_download_url")
-                break
-        if not dl_url:
-            log(f"[ERR] فایل {asset_name} پیدا نشد.")
-            return None
+    candidate_urls = [
+        f"https://github.com/XTLS/Xray-core/releases/latest/download/{asset_name}",
+        f"https://github.com/XTLS/Xray-core/releases/download/v1.8.24/{asset_name}",
+    ]
+    log("[XRAY] در حال دانلود Xray-core...")
+    for dl_url in candidate_urls:
+        try:
+            cache_bin.parent.mkdir(parents=True, exist_ok=True)
+            zip_path = cache_bin.parent / asset_name
+            with requests.get(dl_url, stream=True, timeout=60) as zr:
+                if zr.status_code != 200:
+                    continue
+                with open(zip_path, "wb") as f:
+                    for chunk in zr.iter_content(chunk_size=65536):
+                        if chunk:
+                            f.write(chunk)
 
-        cache_bin.parent.mkdir(parents=True, exist_ok=True)
-        zip_path = cache_bin.parent / asset_name
-        with requests.get(dl_url, stream=True, timeout=60) as zr:
-            zr.raise_for_status()
-            with open(zip_path, "wb") as f:
-                for chunk in zr.iter_content(chunk_size=65536):
-                    if chunk:
-                        f.write(chunk)
+            with zipfile.ZipFile(zip_path, "r") as zf:
+                zf.extract("xray", path=cache_bin.parent)
 
-        with zipfile.ZipFile(zip_path, "r") as zf:
-            zf.extract("xray", path=cache_bin.parent)
+            os.chmod(cache_bin, 0o755)
+            zip_path.unlink(missing_ok=True)
+            log("[XRAY] Xray-core آماده شد.")
+            return str(cache_bin)
+        except Exception as e:
+            log(f"[WARN] تلاش ناموفق برای دانلود Xray از {dl_url}: {e}")
 
-        os.chmod(cache_bin, 0o755)
-        zip_path.unlink(missing_ok=True)
-        log("[XRAY] Xray-core آماده شد.")
-        return str(cache_bin)
-    except Exception as e:
-        log(f"[ERR] خطا در آماده‌سازی Xray-core: {e}")
-        return None
+    return None
 
 
 def parse_vless_or_trojan(uri: str, protocol: str, socks_port: int) -> dict | None:
@@ -411,10 +409,10 @@ def check_uri_works(xray_bin: str, uri: str, tmp_dir: Path, idx: int) -> str | N
         r = requests.get(
             "https://mydot.one/favicon/favicon.ico",
             proxies={"http": proxy_url, "https": proxy_url},
-            timeout=4.5,
+            timeout=5,
             headers={"User-Agent": USER_AGENTS[0]},
         )
-        if r.status_code == 200 and r.elapsed.total_seconds() <= 4.0:
+        if r.status_code == 200 and r.elapsed.total_seconds() <= 4.5:
             ok = True
     except Exception:
         ok = False
@@ -424,9 +422,11 @@ def check_uri_works(xray_bin: str, uri: str, tmp_dir: Path, idx: int) -> str | N
 
 
 def build_fresh_uri_pool(xray_bin: str, uris: list[str], tmp_dir: Path, needed: int = 50) -> list[str]:
-    log(f"[TEST] در حال تست سریع {len(uris)} کانفیگ V2Ray برای ساخت استخر IPهای جدید...")
+    if not xray_bin or not uris:
+        return []
+    log(f"[TEST] در حال تست سریع {len(uris)} کانفیگ V2Ray ...")
     healthy = []
-    with concurrent.futures.ThreadPoolExecutor(max_workers=30) as ex:
+    with concurrent.futures.ThreadPoolExecutor(max_workers=25) as ex:
         futures = [ex.submit(check_uri_works, xray_bin, u, tmp_dir, i) for i, u in enumerate(uris)]
         for fut in concurrent.futures.as_completed(futures):
             res = fut.result()
@@ -439,25 +439,40 @@ def build_fresh_uri_pool(xray_bin: str, uris: list[str], tmp_dir: Path, needed: 
     return healthy
 
 
-def open_profile_with_new_v2ray(
-    browser, xray_bin: str, uri: str, tmp_dir: Path, url: str, stay_sec: int, timeout_ms: int
-) -> bool:
-    node = start_xray_process(xray_bin, uri, tmp_dir, "run")
-    if not node:
-        return False
+def fetch_fallback_proxies(limit: int = 40) -> list[str]:
+    log("[PROXY] در حال دریافت پراکسی‌های جایگزین...")
+    found = []
+    seen = set()
+    for src in FREE_PROXY_SOURCES:
+        try:
+            r = requests.get(src, timeout=15)
+            if r.status_code == 200:
+                for line in r.text.splitlines():
+                    s = line.strip()
+                    if s and ":" in s and not s.startswith("#"):
+                        u = s if "://" in s else f"http://{s}"
+                        if u not in seen:
+                            seen.add(u)
+                            found.append(u)
+        except Exception:
+            pass
+    random.shuffle(found)
+    return found[:limit]
 
+
+def open_profile_once(browser, proxy_server: str, label: str, url: str, stay_sec: int, timeout_ms: int) -> bool:
     context = None
     try:
         context = browser.new_context(
             user_agent=random.choice(USER_AGENTS),
             viewport={"width": 1280, "height": 800},
             ignore_https_errors=True,
-            proxy={"server": node["server"]},
+            proxy={"server": proxy_server},
         )
         page = context.new_page()
         page.set_default_timeout(timeout_ms)
 
-        log(f"[OPEN] باز کردن پروفایل با کانفیگ جدید ({describe_uri(uri)}) ...")
+        log(f"[OPEN] باز کردن پروفایل با {label} ...")
         page.goto(url, wait_until="domcontentloaded", timeout=timeout_ms)
 
         try:
@@ -471,7 +486,7 @@ def open_profile_with_new_v2ray(
         log("[OK] پروفایل با موفقیت باز شد.")
         return True
     except Exception as e:
-        log(f"[ERR] خطا با این کانفیگ: {str(e)[:140]}")
+        log(f"[ERR] خطا با {label}: {str(e)[:140]}")
         return False
     finally:
         if context:
@@ -479,7 +494,6 @@ def open_profile_with_new_v2ray(
                 context.close()
             except Exception:
                 pass
-        stop_xray_process(node)
 
 
 def main() -> None:
@@ -496,25 +510,19 @@ def main() -> None:
     pool_target = int(cfg.get("pool_target", 50))
     fetch_limit = int(cfg.get("fetch_limit", 500))
 
-    xray_bin = ensure_xray_binary()
-    if not xray_bin:
-        log("[ERR] امکان اجرای Xray فراهم نشد.")
-        sys.exit(1)
-
-    uris = collect_v2ray_uris(limit=fetch_limit)
-    if not uris:
-        log("[ERR] هیچ کانفیگ V2Ray پیدا نشد.")
-        sys.exit(1)
-
     completed = 0
     consecutive_fails = 0
-    max_consecutive_fails = 25
+    max_consecutive_fails = 30
 
     with tempfile.TemporaryDirectory() as tmp:
         tmp_dir = Path(tmp)
-        pool = build_fresh_uri_pool(xray_bin, uris, tmp_dir, needed=pool_target)
-        if not pool:
-            log("[ERR] هیچ کانفیگ V2Ray سالمی پیدا نشد.")
+        xray_bin = ensure_xray_binary()
+        uris = collect_v2ray_uris(limit=fetch_limit)
+        v2ray_pool = build_fresh_uri_pool(xray_bin, uris, tmp_dir, needed=pool_target) if xray_bin else []
+        proxy_pool = fetch_fallback_proxies(limit=50) if not v2ray_pool else []
+
+        if not v2ray_pool and not proxy_pool:
+            log("[ERR] هیچ کانفیگ V2Ray یا پراکسی فعالی پیدا نشد.")
             sys.exit(1)
 
         with sync_playwright() as p:
@@ -524,26 +532,36 @@ def main() -> None:
             )
             try:
                 while cycles == 0 or completed < cycles:
-                    if not pool:
-                        log("[POOL] استخر کانفیگ‌های جدید تمام شد؛ دریافت لیست تازه‌تر...")
-                        more_uris = collect_v2ray_uris(limit=fetch_limit)
-                        pool = build_fresh_uri_pool(xray_bin, more_uris, tmp_dir, needed=pool_target)
-                        if not pool:
-                            log("[STOP] کانفیگ سالم دیگری پیدا نشد؛ پایان امن اجرا.")
-                            break
-
                     if consecutive_fails >= max_consecutive_fails:
                         log("[STOP] خطاهای پیاپی زیاد شد؛ پایان امن اجرا.")
                         break
 
-                    # برداشتن یک کانفیگ جدید و حذف آن از استخر تا تکراری نشود
-                    current_uri = pool.pop()
-                    ok = open_profile_with_new_v2ray(browser, xray_bin, current_uri, tmp_dir, url, stay_sec, timeout_ms)
+                    ok = False
+                    if v2ray_pool:
+                        current_uri = v2ray_pool.pop()
+                        node = start_xray_process(xray_bin, current_uri, tmp_dir, "run")
+                        if node:
+                            try:
+                                ok = open_profile_once(
+                                    browser,
+                                    node["server"],
+                                    f"V2Ray {describe_uri(current_uri)}",
+                                    url,
+                                    stay_sec,
+                                    timeout_ms,
+                                )
+                            finally:
+                                stop_xray_process(node)
+                    elif proxy_pool:
+                        current_proxy = proxy_pool.pop()
+                        ok = open_profile_once(browser, current_proxy, f"Proxy {current_proxy}", url, stay_sec, timeout_ms)
+                    else:
+                        break
 
                     if ok:
                         consecutive_fails = 0
                         completed += 1
-                        log(f"[PROGRESS] تعداد باز شدن موفق (با IP جدید): {completed}/{cycles if cycles > 0 else '∞'}")
+                        log(f"[PROGRESS] تعداد باز شدن موفق: {completed}/{cycles if cycles > 0 else '∞'}")
                         if cycles == 0 or completed < cycles:
                             log(f"[WAIT] مکث {gap_sec} ثانیه‌ای...")
                             time.sleep(gap_sec)
